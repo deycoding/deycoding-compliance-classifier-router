@@ -1,0 +1,26 @@
+# Model weights (downloaded at build time, not committed)
+*.pt
+*.bin
+*.safetensors
+
+# Certificates (generated per deployment)
+*.pem
+
+# Python
+__pycache__/
+*.pyc
+.env
+
+# Docker
+.dockerignore
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+*.log

@@ -1,0 +1,495 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Compliance Classifier Router - Agent + Router Stack (uses VPC from stack-1)
+
+Parameters:
+  # === REFERENCES FROM STACK-1 ===
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC ID from stack-1 outputs
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet A from stack-1 (for ALB)
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet B from stack-1 (for ALB)
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet::Id
+    Description: Private subnet A from stack-1 (for ECS)
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet::Id
+    Description: Private subnet B from stack-1 (for ECS)
+  VpcCidr:
+    Type: String
+    Default: 10.50.0.0/16
+    Description: VPC CIDR (for security group rules)
+  CertificateArn:
+    Type: String
+    Description: ACM certificate ARN (same cert as stack-1)
+  TaskExecutionRoleArn:
+    Type: String
+    Description: Task execution role ARN from stack-1
+  ClassifierURL:
+    Type: String
+    Description: Classifier ALB endpoint from stack-1 (e.g., https://internal-classifier-alb-dns)
+
+  # === IMAGES ===
+  AgentImageURI:
+    Type: String
+    Description: Agent ECR image URI
+  RouterImageURI:
+    Type: String
+    Description: Router ECR image URI
+
+  # === COMPUTE ===
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues:
+      - t3.micro
+      - t3.small
+      - t3.medium
+      - t3.large
+      - c5.large
+      - c5.xlarge
+    Description: Instance type for agent + router (CPU only)
+  DesiredCapacity:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 4
+  MaxCapacity:
+    Type: Number
+    Default: 2
+    MinValue: 1
+    MaxValue: 4
+  EnvironmentName:
+    Type: String
+    Default: production
+    AllowedValues:
+      - production
+      - staging
+      - development
+
+  # === LLM ENDPOINTS ===
+  LLMSmallLocal:
+    Type: String
+    Default: ''
+    Description: Small model endpoint (local, for PII queries)
+  LLMSmallCRIS:
+    Type: String
+    Default: ''
+    Description: Small model endpoint (cross-region, non-PII)
+  LLMLargeLocal:
+    Type: String
+    Default: ''
+    Description: Large model endpoint (local, for PII queries)
+  LLMLargeCRIS:
+    Type: String
+    Default: ''
+    Description: Large model endpoint (cross-region, non-PII)
+
+Resources:
+
+  # ============================================================
+  # SECURITY GROUPS
+  # ============================================================
+  ServiceALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub Agent+Router ALB - HTTPS 443 from VPC (${EnvironmentName})
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref VpcCidr
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub service-alb-sg-${EnvironmentName}
+
+  ServiceInstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub Agent+Router instances - inbound from ALB (${EnvironmentName})
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 32768
+          ToPort: 65535
+          SourceSecurityGroupId: !Ref ServiceALBSecurityGroup
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub service-instance-sg-${EnvironmentName}
+
+  # ============================================================
+  # IAM
+  # ============================================================
+  ServiceInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub service-instance-role-${EnvironmentName}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+  ServiceInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub service-instance-profile-${EnvironmentName}
+      Roles:
+        - !Ref ServiceInstanceRole
+
+  # ============================================================
+  # ALB (shared by agent + router, path-based routing)
+  # ============================================================
+  ServiceALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub service-alb-${EnvironmentName}
+      Scheme: internal
+      Type: application
+      Subnets:
+        - !Ref PublicSubnetA
+        - !Ref PublicSubnetB
+      SecurityGroups:
+        - !Ref ServiceALBSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub service-alb-${EnvironmentName}
+
+  # === TARGET GROUPS ===
+  AgentTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub agent-tg-${EnvironmentName}
+      Port: 8001
+      Protocol: HTTP
+      VpcId: !Ref VpcId
+      TargetType: instance
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /health
+      HealthCheckPort: traffic-port
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 10
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: '200'
+
+  RouterTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub router-tg-${EnvironmentName}
+      Port: 8002
+      Protocol: HTTP
+      VpcId: !Ref VpcId
+      TargetType: instance
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /health
+      HealthCheckPort: traffic-port
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 10
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: '200'
+
+  # === LISTENER + RULES ===
+  ServiceListenerHTTPS:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ServiceALB
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates:
+        - CertificateArn: !Ref CertificateArn
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref RouterTargetGroup
+
+  AgentListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ServiceListenerHTTPS
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /classify*
+            - /health/agent*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AgentTargetGroup
+
+  # Default action goes to router (for /chat, /health, /metrics)
+
+  # ============================================================
+  # ECS CLUSTER
+  # ============================================================
+  ServiceCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub service-cluster-${EnvironmentName}
+      ClusterSettings:
+        - Name: containerInsights
+          Value: enabled
+
+  # ============================================================
+  # LAUNCH TEMPLATE (CPU)
+  # ============================================================
+  ServiceLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub service-lt-${EnvironmentName}
+      LaunchTemplateData:
+        ImageId: !Sub '{{resolve:ssm:/aws/service/ecs/optimized-ami/amazon-linux-2/recommended/image_id}}'
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Name: !Ref ServiceInstanceProfile
+        SecurityGroupIds:
+          - !Ref ServiceInstanceSecurityGroup
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 20
+              VolumeType: gp3
+              Encrypted: true
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            echo ECS_CLUSTER=${ServiceCluster} >> /etc/ecs/ecs.config
+
+  # ============================================================
+  # AUTO SCALING GROUP
+  # ============================================================
+  ServiceASG:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub service-asg-${EnvironmentName}
+      LaunchTemplate:
+        LaunchTemplateId: !Ref ServiceLaunchTemplate
+        Version: !GetAtt ServiceLaunchTemplate.LatestVersionNumber
+      MinSize: !Ref DesiredCapacity
+      MaxSize: !Ref MaxCapacity
+      DesiredCapacity: !Ref DesiredCapacity
+      VPCZoneIdentifier:
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetB
+      Tags:
+        - Key: Name
+          Value: !Sub service-instance-${EnvironmentName}
+          PropagateAtLaunch: true
+
+  # ============================================================
+  # CAPACITY PROVIDER
+  # ============================================================
+  ServiceCapacityProvider:
+    Type: AWS::ECS::CapacityProvider
+    Properties:
+      Name: !Sub service-cp-${EnvironmentName}
+      AutoScalingGroupProvider:
+        AutoScalingGroupArn: !Ref ServiceASG
+        ManagedScaling:
+          Status: ENABLED
+          TargetCapacity: 100
+        ManagedTerminationProtection: DISABLED
+
+  ServiceClusterCPAssociation:
+    Type: AWS::ECS::ClusterCapacityProviderAssociations
+    Properties:
+      Cluster: !Ref ServiceCluster
+      CapacityProviders:
+        - !Ref ServiceCapacityProvider
+      DefaultCapacityProviderStrategy:
+        - CapacityProvider: !Ref ServiceCapacityProvider
+          Weight: 1
+
+  # ============================================================
+  # LOG GROUPS
+  # ============================================================
+  AgentLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /ecs/agent-${EnvironmentName}
+      RetentionInDays: 7
+
+  RouterLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /ecs/router-${EnvironmentName}
+      RetentionInDays: 7
+
+  # ============================================================
+  # AGENT TASK DEFINITION
+  # ============================================================
+  AgentTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub agent-task-${EnvironmentName}
+      NetworkMode: bridge
+      ExecutionRoleArn: !Ref TaskExecutionRoleArn
+      RequiresCompatibilities:
+        - EC2
+      ContainerDefinitions:
+        - Name: agent
+          Image: !Ref AgentImageURI
+          Essential: true
+          Memory: 512
+          Cpu: 256
+          PortMappings:
+            - ContainerPort: 8001
+              HostPort: 0
+              Protocol: tcp
+          Environment:
+            - Name: CLASSIFIER_URL
+              Value: !Ref ClassifierURL
+            - Name: AGENT_PORT
+              Value: '8001'
+          HealthCheck:
+            Command:
+              - CMD-SHELL
+              - curl -f http://localhost:8001/health || exit 1
+            Interval: 30
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 15
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref AgentLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: agent
+
+  # ============================================================
+  # ROUTER TASK DEFINITION
+  # ============================================================
+  RouterTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub router-task-${EnvironmentName}
+      NetworkMode: bridge
+      ExecutionRoleArn: !Ref TaskExecutionRoleArn
+      RequiresCompatibilities:
+        - EC2
+      ContainerDefinitions:
+        - Name: router
+          Image: !Ref RouterImageURI
+          Essential: true
+          Memory: 512
+          Cpu: 256
+          PortMappings:
+            - ContainerPort: 8002
+              HostPort: 0
+              Protocol: tcp
+          Environment:
+            - Name: AGENT_URL
+              Value: !Sub https://${ServiceALB.DNSName}
+            - Name: ROUTER_PORT
+              Value: '8002'
+            - Name: LLM_SMALL_LOCAL
+              Value: !Ref LLMSmallLocal
+            - Name: LLM_SMALL_CRIS
+              Value: !Ref LLMSmallCRIS
+            - Name: LLM_LARGE_LOCAL
+              Value: !Ref LLMLargeLocal
+            - Name: LLM_LARGE_CRIS
+              Value: !Ref LLMLargeCRIS
+          HealthCheck:
+            Command:
+              - CMD-SHELL
+              - curl -f http://localhost:8002/health || exit 1
+            Interval: 30
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 15
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref RouterLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: router
+
+  # ============================================================
+  # ECS SERVICES
+  # ============================================================
+  AgentService:
+    Type: AWS::ECS::Service
+    DependsOn: ServiceClusterCPAssociation
+    Properties:
+      ServiceName: !Sub agent-service-${EnvironmentName}
+      Cluster: !Ref ServiceCluster
+      TaskDefinition: !Ref AgentTaskDefinition
+      DesiredCount: !Ref DesiredCapacity
+      LaunchType: EC2
+      LoadBalancers:
+        - ContainerName: agent
+          ContainerPort: 8001
+          TargetGroupArn: !Ref AgentTargetGroup
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 50
+      HealthCheckGracePeriodSeconds: 30
+
+  RouterService:
+    Type: AWS::ECS::Service
+    DependsOn:
+      - ServiceClusterCPAssociation
+      - AgentService
+    Properties:
+      ServiceName: !Sub router-service-${EnvironmentName}
+      Cluster: !Ref ServiceCluster
+      TaskDefinition: !Ref RouterTaskDefinition
+      DesiredCount: !Ref DesiredCapacity
+      LaunchType: EC2
+      LoadBalancers:
+        - ContainerName: router
+          ContainerPort: 8002
+          TargetGroupArn: !Ref RouterTargetGroup
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 50
+      HealthCheckGracePeriodSeconds: 30
+
+# ============================================================
+# OUTPUTS
+# ============================================================
+Outputs:
+  ServiceALBDNS:
+    Description: Service ALB DNS - used by clients
+    Value: !GetAtt ServiceALB.DNSName
+
+  RouterEndpoint:
+    Description: Router chat endpoint (client-facing)
+    Value: !Sub https://${ServiceALB.DNSName}/chat
+
+  AgentEndpoint:
+    Description: Agent classify endpoint (internal)
+    Value: !Sub https://${ServiceALB.DNSName}/classify
+
+  RouterHealthCheck:
+    Description: Router health
+    Value: !Sub https://${ServiceALB.DNSName}/health
+
+  RouterMetrics:
+    Description: Router metrics
+    Value: !Sub https://${ServiceALB.DNSName}/metrics
+
+  ServiceClusterName:
+    Description: ECS cluster name
+    Value: !Ref ServiceCluster

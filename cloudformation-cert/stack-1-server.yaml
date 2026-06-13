@@ -1,0 +1,584 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Compliance Classifier Router - Server Stack (VPC + Networking + ALB + ECS + GPU)
+
+Parameters:
+  # === NETWORK ===
+  VpcCidr:
+    Type: String
+    Default: 10.50.0.0/16
+    Description: VPC CIDR block
+    AllowedPattern: '(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})/(\d{1,2})'
+  PublicSubnetACidr:
+    Type: String
+    Default: 10.50.0.0/24
+    Description: Public subnet A CIDR (ALB + NAT Gateway)
+  PublicSubnetBCidr:
+    Type: String
+    Default: 10.50.1.0/24
+    Description: Public subnet B CIDR (ALB)
+  PrivateSubnetACidr:
+    Type: String
+    Default: 10.50.10.0/24
+    Description: Private subnet A CIDR (ECS instances)
+  PrivateSubnetBCidr:
+    Type: String
+    Default: 10.50.11.0/24
+    Description: Private subnet B CIDR (ECS instances)
+
+  # === COMPUTE ===
+  InstanceType:
+    Type: String
+    Default: g4dn.xlarge
+    Description: EC2 instance type for ECS cluster (GPU for <10ms, CPU for <100ms)
+    AllowedValues:
+      - g4dn.xlarge
+      - g4dn.2xlarge
+      - g4dn.4xlarge
+      - g4dn.8xlarge
+      - g4dn.12xlarge
+      - g5.xlarge
+      - g5.2xlarge
+      - g5.4xlarge
+      - g5.8xlarge
+      - g5.12xlarge
+      - g6.xlarge
+      - g6.2xlarge
+      - g6.4xlarge
+      - g6.8xlarge
+      - g6.12xlarge
+      - g6e.xlarge
+      - g6e.2xlarge
+      - g6e.4xlarge
+      - c5.xlarge
+      - c5.2xlarge
+      - c5.4xlarge
+  DesiredCapacity:
+    Type: Number
+    Default: 1
+    Description: Number of ECS instances to run
+    MinValue: 1
+    MaxValue: 10
+  MaxCapacity:
+    Type: Number
+    Default: 2
+    Description: Maximum number of ECS instances for auto-scaling
+    MinValue: 1
+    MaxValue: 10
+
+  # === CONTAINER ===
+  ImageURI:
+    Type: String
+    Description: ECR image URI for the classifier container (required)
+  CertificateArn:
+    Type: String
+    Description: ACM certificate ARN for HTTPS listener (required - run generate-cert.sh first)
+  ContainerPort:
+    Type: Number
+    Default: 8000
+    Description: Port the container listens on
+  HealthCheckPath:
+    Type: String
+    Default: /health
+    Description: Health check endpoint path
+
+  # === ENVIRONMENT ===
+  EnvironmentName:
+    Type: String
+    Default: production
+    AllowedValues:
+      - production
+      - staging
+      - development
+    Description: Environment tag for resource naming
+
+Resources:
+
+  # ============================================================
+  # VPC
+  # ============================================================
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-vpc-${EnvironmentName}
+
+  # ============================================================
+  # SUBNETS
+  # ============================================================
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PublicSubnetACidr
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-public-a-${EnvironmentName}
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PublicSubnetBCidr
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-public-b-${EnvironmentName}
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PrivateSubnetACidr
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-private-a-${EnvironmentName}
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PrivateSubnetBCidr
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-private-b-${EnvironmentName}
+
+  # ============================================================
+  # INTERNET GATEWAY
+  # ============================================================
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-igw-${EnvironmentName}
+
+  IGWAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  # ============================================================
+  # NAT GATEWAY
+  # ============================================================
+  NATElasticIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-nat-eip-${EnvironmentName}
+
+  NATGateway:
+    Type: AWS::EC2::NatGateway
+    DependsOn: IGWAttachment
+    Properties:
+      AllocationId: !GetAtt NATElasticIP.AllocationId
+      SubnetId: !Ref PublicSubnetA
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-nat-${EnvironmentName}
+
+  # ============================================================
+  # ROUTE TABLES
+  # ============================================================
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-public-rt-${EnvironmentName}
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IGWAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-private-rt-${EnvironmentName}
+
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NATGateway
+
+  PrivateSubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  # ============================================================
+  # SECURITY GROUPS
+  # ============================================================
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub Classifier ALB - HTTPS 443 from VPC (${EnvironmentName})
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref VpcCidr
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-alb-sg-${EnvironmentName}
+
+  ECSInstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub ECS instances - inbound from ALB (${EnvironmentName})
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 32768
+          ToPort: 65535
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-ecs-sg-${EnvironmentName}
+
+  # ============================================================
+  # IAM ROLES
+  # ============================================================
+  ECSInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub compliance-router-instance-role-${EnvironmentName}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+  ECSInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub compliance-router-instance-profile-${EnvironmentName}
+      Roles:
+        - !Ref ECSInstanceRole
+
+  ECSTaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub compliance-router-task-exec-role-${EnvironmentName}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  # ============================================================
+  # TARGET GROUP
+  # ============================================================
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub classifier-tg-${EnvironmentName}
+      Port: !Ref ContainerPort
+      Protocol: HTTP
+      VpcId: !Ref VPC
+      TargetType: instance
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: !Ref HealthCheckPath
+      HealthCheckPort: traffic-port
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 10
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: '200'
+
+  # ============================================================
+  # APPLICATION LOAD BALANCER
+  # ============================================================
+  ALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub classifier-alb-${EnvironmentName}
+      Scheme: internal
+      Type: application
+      Subnets:
+        - !Ref PublicSubnetA
+        - !Ref PublicSubnetB
+      SecurityGroups:
+        - !Ref ALBSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub classifier-alb-${EnvironmentName}
+
+  ALBListenerHTTPS:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ALB
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates:
+        - CertificateArn: !Ref CertificateArn
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  # ============================================================
+  # ECS CLUSTER
+  # ============================================================
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub compliance-classifier-cluster-${EnvironmentName}
+      ClusterSettings:
+        - Name: containerInsights
+          Value: enabled
+
+  # ============================================================
+  # LAUNCH TEMPLATE
+  # ============================================================
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub compliance-router-lt-${EnvironmentName}
+      LaunchTemplateData:
+        ImageId: !Sub '{{resolve:ssm:/aws/service/ecs/optimized-ami/amazon-linux-2/gpu/recommended/image_id}}'
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Name: !Ref ECSInstanceProfile
+        SecurityGroupIds:
+          - !Ref ECSInstanceSecurityGroup
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 50
+              VolumeType: gp3
+              Encrypted: true
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            echo ECS_CLUSTER=${ECSCluster} >> /etc/ecs/ecs.config
+            echo ECS_ENABLE_GPU_SUPPORT=true >> /etc/ecs/ecs.config
+
+  # ============================================================
+  # AUTO SCALING GROUP
+  # ============================================================
+  AutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub compliance-router-asg-${EnvironmentName}
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MinSize: !Ref DesiredCapacity
+      MaxSize: !Ref MaxCapacity
+      DesiredCapacity: !Ref DesiredCapacity
+      VPCZoneIdentifier:
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetB
+      Tags:
+        - Key: Name
+          Value: !Sub compliance-router-instance-${EnvironmentName}
+          PropagateAtLaunch: true
+
+  # ============================================================
+  # CAPACITY PROVIDER
+  # ============================================================
+  CapacityProvider:
+    Type: AWS::ECS::CapacityProvider
+    Properties:
+      Name: !Sub compliance-router-cp-${EnvironmentName}
+      AutoScalingGroupProvider:
+        AutoScalingGroupArn: !Ref AutoScalingGroup
+        ManagedScaling:
+          Status: ENABLED
+          TargetCapacity: 100
+        ManagedTerminationProtection: DISABLED
+
+  ClusterCapacityProviderAssociation:
+    Type: AWS::ECS::ClusterCapacityProviderAssociations
+    Properties:
+      Cluster: !Ref ECSCluster
+      CapacityProviders:
+        - !Ref CapacityProvider
+      DefaultCapacityProviderStrategy:
+        - CapacityProvider: !Ref CapacityProvider
+          Weight: 1
+
+  # ============================================================
+  # TASK DEFINITION
+  # ============================================================
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /ecs/compliance-classifier-${EnvironmentName}
+      RetentionInDays: 7
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub compliance-classifier-task-${EnvironmentName}
+      NetworkMode: bridge
+      ExecutionRoleArn: !GetAtt ECSTaskExecutionRole.Arn
+      RequiresCompatibilities:
+        - EC2
+      ContainerDefinitions:
+        - Name: classifier
+          Image: !Ref ImageURI
+          Essential: true
+          Memory: 3072
+          Cpu: 1024
+          PortMappings:
+            - ContainerPort: !Ref ContainerPort
+              HostPort: 0
+              Protocol: tcp
+          ResourceRequirements:
+            - Type: GPU
+              Value: '1'
+          HealthCheck:
+            Command:
+              - CMD-SHELL
+              - !Sub curl -f http://localhost:${ContainerPort}${HealthCheckPath} || exit 1
+            Interval: 30
+            Timeout: 10
+            Retries: 3
+            StartPeriod: 90
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: classifier
+
+  # ============================================================
+  # ECS SERVICE
+  # ============================================================
+  ECSService:
+    Type: AWS::ECS::Service
+    DependsOn: ClusterCapacityProviderAssociation
+    Properties:
+      ServiceName: !Sub compliance-classifier-service-${EnvironmentName}
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref TaskDefinition
+      DesiredCount: !Ref DesiredCapacity
+      LaunchType: EC2
+      LoadBalancers:
+        - ContainerName: classifier
+          ContainerPort: !Ref ContainerPort
+          TargetGroupArn: !Ref TargetGroup
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 50
+      HealthCheckGracePeriodSeconds: 120
+
+# ============================================================
+# OUTPUTS (used by stack-2-agent)
+# ============================================================
+Outputs:
+  VPCId:
+    Description: VPC ID - for agent stack
+    Value: !Ref VPC
+
+  PublicSubnetA:
+    Description: Public subnet A - for agent ALB
+    Value: !Ref PublicSubnetA
+
+  PublicSubnetB:
+    Description: Public subnet B - for agent ALB
+    Value: !Ref PublicSubnetB
+
+  PrivateSubnetA:
+    Description: Private subnet A - for agent ECS
+    Value: !Ref PrivateSubnetA
+
+  PrivateSubnetB:
+    Description: Private subnet B - for agent ECS
+    Value: !Ref PrivateSubnetB
+
+  ClassifierALBDNS:
+    Description: Classifier ALB DNS - agent calls this endpoint
+    Value: !GetAtt ALB.DNSName
+
+  ClassifierEndpoint:
+    Description: Full classifier HTTPS endpoint
+    Value: !Sub https://${ALB.DNSName}/route
+
+  HealthCheckEndpoint:
+    Description: Classifier health check
+    Value: !Sub https://${ALB.DNSName}${HealthCheckPath}
+
+  ECSInstanceSecurityGroupId:
+    Description: ECS instance security group
+    Value: !Ref ECSInstanceSecurityGroup
+
+  ALBSecurityGroupId:
+    Description: ALB security group
+    Value: !Ref ALBSecurityGroup
+
+  VpcCidr:
+    Description: VPC CIDR for agent stack SG rules
+    Value: !Ref VpcCidr
+
+  ClusterName:
+    Description: ECS cluster name
+    Value: !Ref ECSCluster
+
+  TaskExecutionRoleArn:
+    Description: Task execution role - reusable by agent stack
+    Value: !GetAtt ECSTaskExecutionRole.Arn
+
+  CertificateArn:
+    Description: ACM cert ARN - reusable by agent stack
+    Value: !Ref CertificateArn
