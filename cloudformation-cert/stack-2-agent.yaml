@@ -267,7 +267,7 @@ Resources:
         BlockDeviceMappings:
           - DeviceName: /dev/xvda
             Ebs:
-              VolumeSize: 20
+              VolumeSize: 50
               VolumeType: gp3
               Encrypted: true
         UserData:
