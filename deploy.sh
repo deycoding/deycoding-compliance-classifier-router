@@ -17,7 +17,7 @@ done
 
 # === VARIABLES ===
 ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-SERVER_REPO="bert-compliance-classifier-router"
+SERVER_REPO="compliance-classifier-server"
 AGENT_REPO="compliance-agent"
 ROUTER_REPO="compliance-router"
 STACK_SERVER="compliance-router-server"
@@ -34,7 +34,7 @@ echo ""
 
 # === STEP 1: Download model weights ===
 echo "[1/8] Downloading model weights..."
-if [ ! -f server/bert_110m_classifier.pt ]; then
+if [ ! -f server/deycoding.compliance-classifier-in-1-0.pt ]; then
   chmod +x server/download-model.sh
   ./server/download-model.sh
 else

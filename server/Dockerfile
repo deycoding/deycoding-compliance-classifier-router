@@ -7,12 +7,12 @@ WORKDIR /opt/model
 COPY requirements.txt .
 RUN pip3 install --no-cache-dir -r requirements.txt
 
-COPY bert_110m_classifier.pt .
-COPY wikipedia_tokenizer.json .
+COPY deycoding.compliance-classifier-in-1-0.pt .
+COPY deycoding.compliance-classifier-in-1-0.json .
 COPY server.py .
 
-ENV MODEL_PATH=/opt/model/bert_110m_classifier.pt
-ENV TOKENIZER_PATH=/opt/model/wikipedia_tokenizer.json
+ENV MODEL_PATH=/opt/model/deycoding.compliance-classifier-in-1-0.pt
+ENV TOKENIZER_PATH=/opt/model/deycoding.compliance-classifier-in-1-0.json
 
 EXPOSE 8000
 

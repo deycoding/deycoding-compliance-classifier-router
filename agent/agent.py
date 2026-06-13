@@ -1,4 +1,4 @@
-"""Compliance Classification Agent - Proxy to BERT Classifier
+"""Compliance Classification Agent - Proxy to Encoder Classifier
 Receives prompts, classifies via encoder model, returns routing decision.
 Exposes stable API for any upstream service (router agent, chatbot, monitoring).
 """

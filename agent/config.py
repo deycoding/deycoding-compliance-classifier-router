@@ -3,7 +3,7 @@ Change routing by updating ECS task definition env vars. No code rebuild needed.
 """
 import os
 
-# Classifier endpoint (BERT encoder service)
+# Classifier endpoint (encoder service)
 CLASSIFIER_URL = os.environ.get("CLASSIFIER_URL", "https://localhost:8000")
 
 # LLM endpoints per routing label

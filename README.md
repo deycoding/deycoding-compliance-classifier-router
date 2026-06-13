@@ -262,15 +262,15 @@ REGION=ap-south-1
 aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com
 
 # Create repositories
-aws ecr create-repository --repository-name bert-compliance-classifier-router --region $REGION
+aws ecr create-repository --repository-name compliance-classifier-server --region $REGION
 aws ecr create-repository --repository-name compliance-agent --region $REGION
 aws ecr create-repository --repository-name compliance-router --region $REGION
 
 # Build and push classifier (GPU)
 cd server
-docker build -t bert-compliance-classifier-router:v1 .
-docker tag bert-compliance-classifier-router:v1 $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/bert-compliance-classifier-router:v1
-docker push $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/bert-compliance-classifier-router:v1
+docker build -t compliance-classifier-server:v1 .
+docker tag compliance-classifier-server:v1 $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-classifier-server:v1
+docker push $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-classifier-server:v1
 cd ..
 
 # Build and push agent (CPU)
@@ -295,7 +295,7 @@ aws cloudformation create-stack \
   --stack-name compliance-router-server \
   --template-body file://cloudformation-cert/stack-1-server.yaml \
   --parameters \
-    ParameterKey=ImageURI,ParameterValue=$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/bert-compliance-classifier-router:v1 \
+    ParameterKey=ImageURI,ParameterValue=$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-classifier-server:v1 \
     ParameterKey=CertificateArn,ParameterValue=<YOUR_CERT_ARN> \
   --capabilities CAPABILITY_NAMED_IAM \
   --region $REGION
@@ -537,8 +537,8 @@ Additionally, CloudFormation configures:
 ### Update the model (new training):
 ```bash
 # Build new image with updated model
-cd server && docker build -t bert-compliance-classifier-router:v2 . && cd ..
-docker push $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/bert-compliance-classifier-router:v2
+cd server && docker build -t compliance-classifier-server:v2 . && cd ..
+docker push $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-classifier-server:v2
 
 # Update CloudFormation with new image tag
 aws cloudformation update-stack --stack-name compliance-router-server \
@@ -587,7 +587,7 @@ aws cloudformation delete-stack --stack-name compliance-router-agent --region $R
 # Wait for deletion to complete
 aws cloudformation delete-stack --stack-name compliance-router-server --region $REGION
 # Optionally delete ECR repositories
-aws ecr delete-repository --repository-name bert-compliance-classifier-router --force --region $REGION
+aws ecr delete-repository --repository-name compliance-classifier-server --force --region $REGION
 aws ecr delete-repository --repository-name compliance-agent --force --region $REGION
 aws ecr delete-repository --repository-name compliance-router --force --region $REGION
 ```

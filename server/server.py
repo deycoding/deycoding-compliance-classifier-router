@@ -1,4 +1,4 @@
-"""BERT FSI Query Router - FastAPI Server
+"""Compliance Classifier Router - FastAPI Server
 Run: uvicorn server:app --host 0.0.0.0 --port 8000 --workers 1
 """
 import os, math, time
@@ -12,8 +12,8 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 
 # === CONFIG ===
-MODEL_PATH = os.environ.get("MODEL_PATH", "/opt/model/bert_110m_classifier.pt")
-TOKENIZER_PATH = os.environ.get("TOKENIZER_PATH", "/opt/model/wikipedia_tokenizer.json")
+MODEL_PATH = os.environ.get("MODEL_PATH", "/opt/model/deycoding.compliance-classifier-in-1-0.pt")
+TOKENIZER_PATH = os.environ.get("TOKENIZER_PATH", "/opt/model/deycoding.compliance-classifier-in-1-0.json")
 MAX_SEQ_LEN = 128
 NUM_LABELS = 4
 LABELS = {0: "simple_no_pii", 1: "simple_pii", 2: "complex_no_pii", 3: "complex_pii"}
@@ -27,7 +27,7 @@ MASK_ID = tokenizer.token_to_id("<mask>")
 
 # === MODEL ARCHITECTURE ===
 @dataclass
-class BertConfig:
+class EncoderConfig:
     vocab_size: int = VOCAB_SIZE
     dim: int = 768
     n_layers: int = 12
@@ -39,7 +39,7 @@ class BertConfig:
     pad_id: int = 0
     mask_id: int = MASK_ID
 
-class BertEmbedding(nn.Module):
+class EncoderEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.tok_emb = nn.Embedding(config.vocab_size, config.dim)
@@ -51,7 +51,7 @@ class BertEmbedding(nn.Module):
         positions = torch.arange(T, device=tokens.device).unsqueeze(0)
         return self.dropout(self.norm(self.tok_emb(tokens) + self.pos_emb(positions)))
 
-class BertAttention(nn.Module):
+class EncoderAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.n_heads = config.n_heads
@@ -73,7 +73,7 @@ class BertAttention(nn.Module):
         out = torch.matmul(attn, v)
         return self.wo(out.transpose(1, 2).contiguous().view(B, T, -1))
 
-class BertFFN(nn.Module):
+class EncoderFFN(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.w_up = nn.Linear(config.dim, config.ffn_dim)
@@ -82,24 +82,24 @@ class BertFFN(nn.Module):
     def forward(self, x):
         return self.dropout(self.w_down(F.gelu(self.w_up(x))))
 
-class BertBlock(nn.Module):
+class EncoderBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.attn = BertAttention(config)
+        self.attn = EncoderAttention(config)
         self.attn_norm = nn.LayerNorm(config.dim, eps=config.norm_eps)
-        self.ffn = BertFFN(config)
+        self.ffn = EncoderFFN(config)
         self.ffn_norm = nn.LayerNorm(config.dim, eps=config.norm_eps)
     def forward(self, x, pad_mask=None):
         x = self.attn_norm(x + self.attn(x, pad_mask))
         x = self.ffn_norm(x + self.ffn(x))
         return x
 
-class BertClassifier(nn.Module):
+class ComplianceClassifier(nn.Module):
     def __init__(self, config, num_labels):
         super().__init__()
         self.config = config
-        self.embedding = BertEmbedding(config)
-        self.layers = nn.ModuleList([BertBlock(config) for _ in range(config.n_layers)])
+        self.embedding = EncoderEmbedding(config)
+        self.layers = nn.ModuleList([EncoderBlock(config) for _ in range(config.n_layers)])
         self.classifier = nn.Sequential(
             nn.Linear(config.dim, config.dim),
             nn.Tanh(),
@@ -113,8 +113,8 @@ class BertClassifier(nn.Module):
         return self.classifier(x[:, 0, :])
 
 # === LOAD MODEL ===
-config = BertConfig()
-model = BertClassifier(config, NUM_LABELS).to(device)
+config = EncoderConfig()
+model = ComplianceClassifier(config, NUM_LABELS).to(device)
 model.load_state_dict(torch.load(MODEL_PATH, map_location=device, weights_only=False))
 model.eval()
 
@@ -161,7 +161,7 @@ class Metrics:
 metrics = Metrics()
 
 # === FASTAPI APP ===
-app = FastAPI(title="BERT FSI Query Router", version="1.0")
+app = FastAPI(title="Compliance Classifier Router", version="1.0")
 
 class QueryRequest(BaseModel):
     query: str
