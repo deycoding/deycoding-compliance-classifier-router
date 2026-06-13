@@ -119,6 +119,17 @@ echo ""
 # === STEP 9: Deploy stack-2 (agent + router) ===
 echo "[9/9] Deploying agent + router services..."
 ROUTER_IMAGE="$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/$ROUTER_REPO:v1"
+
+# Fetch stack-1 outputs
+get_output() { aws cloudformation describe-stacks --stack-name $STACK_SERVER --region $REGION --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+VPC_ID=$(get_output VPCId)
+PUB_A=$(get_output PublicSubnetA)
+PUB_B=$(get_output PublicSubnetB)
+PRIV_A=$(get_output PrivateSubnetA)
+PRIV_B=$(get_output PrivateSubnetB)
+VPC_CIDR=$(get_output VpcCidr)
+TASK_EXEC_ROLE=$(get_output TaskExecutionRoleArn)
+
 aws cloudformation deploy \
   --stack-name $STACK_AGENT \
   --template-file cloudformation-cert/stack-2-agent.yaml \
@@ -127,7 +138,13 @@ aws cloudformation deploy \
     RouterImageURI=$ROUTER_IMAGE \
     ClassifierURL=https://$CLASSIFIER_DNS \
     CertificateArn=$CERT_ARN \
-    ServerStackName=$STACK_SERVER \
+    VpcId=$VPC_ID \
+    PublicSubnetA=$PUB_A \
+    PublicSubnetB=$PUB_B \
+    PrivateSubnetA=$PRIV_A \
+    PrivateSubnetB=$PRIV_B \
+    VpcCidr=$VPC_CIDR \
+    TaskExecutionRoleArn=$TASK_EXEC_ROLE \
   --capabilities CAPABILITY_NAMED_IAM \
   --region $REGION \
   --no-fail-on-empty-changeset
