@@ -413,15 +413,27 @@ Resources:
             echo ECS_ENABLE_GPU_SUPPORT=true >> /etc/ecs/ecs.config
 
   # ============================================================
-  # AUTO SCALING GROUP
+  # AUTO SCALING GROUP (Mixed Instances - fallback on capacity)
   # ============================================================
   AutoScalingGroup:
     Type: AWS::AutoScaling::AutoScalingGroup
     Properties:
       AutoScalingGroupName: !Sub compliance-router-asg-${EnvironmentName}
-      LaunchTemplate:
-        LaunchTemplateId: !Ref LaunchTemplate
-        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MixedInstancesPolicy:
+        InstancesDistribution:
+          OnDemandBaseCapacity: 1
+          OnDemandPercentageAboveBaseCapacity: 100
+          SpotAllocationStrategy: capacity-optimized
+        LaunchTemplate:
+          LaunchTemplateSpecification:
+            LaunchTemplateId: !Ref LaunchTemplate
+            Version: !GetAtt LaunchTemplate.LatestVersionNumber
+          Overrides:
+            - InstanceType: g4dn.xlarge
+            - InstanceType: g5.xlarge
+            - InstanceType: g6.xlarge
+            - InstanceType: g6.4xlarge
+            - InstanceType: c5.2xlarge
       MinSize: !Ref DesiredCapacity
       MaxSize: !Ref MaxCapacity
       DesiredCapacity: !Ref DesiredCapacity
