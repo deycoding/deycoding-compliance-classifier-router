@@ -88,6 +88,20 @@ Parameters:
     Default: ''
     Description: Large model endpoint (cross-region, non-PII)
 
+  # === PORTS ===
+  AgentPort:
+    Type: Number
+    Default: 8001
+    Description: Port the agent container listens on
+  RouterPort:
+    Type: Number
+    Default: 8002
+    Description: Port the router container listens on
+  HealthCheckPath:
+    Type: String
+    Default: /health
+    Description: Health check endpoint path
+
 Resources:
 
   # ============================================================

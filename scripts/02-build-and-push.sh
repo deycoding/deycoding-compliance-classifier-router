@@ -1,19 +1,15 @@
 #!/bin/bash
 # 02 - Build Docker images and push to ECR
-# Usage: ./scripts/02-build-and-push.sh --region <aws-region>
+# Usage: ./scripts/02-build-and-push.sh
 
 set -e
 
 SCRIPT_NAME="02-build-and-push.sh"
-REGION="ap-south-1"
-while [[ "$#" -gt 0 ]]; do
-  case $1 in --region) REGION="$2"; shift ;; *) echo "Unknown: $1"; exit 1 ;; esac
-  shift
-done
-
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT_DIR/config.env"
 STATUS_LOG="$ROOT_DIR/status.log"
 ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+ECR_BASE="$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com"
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $SCRIPT_NAME | $1" >> "$STATUS_LOG"; echo "$1"; }
 
@@ -30,11 +26,6 @@ fi
 
 log "STARTED | region=$REGION, account=$ACCOUNT_ID"
 
-SERVER_REPO="compliance-classifier-server"
-AGENT_REPO="compliance-agent"
-ROUTER_REPO="compliance-router"
-ECR_BASE="$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com"
-
 # === STEP 1: ECR Login ===
 echo ""
 echo "[1/4] Logging into ECR..."
@@ -42,34 +33,34 @@ aws ecr get-login-password --region $REGION | docker login --username AWS --pass
 
 # === STEP 2: Build + push server ===
 echo ""
-echo "[2/4] Building server image..."
+echo "[2/4] Building classifier image..."
 cd "$ROOT_DIR/server"
-docker build -t $SERVER_REPO:v1 .
-docker tag $SERVER_REPO:v1 $ECR_BASE/$SERVER_REPO:v1
+docker build -t ${PROJECT_PREFIX}-classifier:v1 .
+docker tag ${PROJECT_PREFIX}-classifier:v1 $ECR_BASE/${PROJECT_PREFIX}-classifier:v1
 echo "  Pushing..."
-docker push $ECR_BASE/$SERVER_REPO:v1
+docker push $ECR_BASE/${PROJECT_PREFIX}-classifier:v1
 
 # === STEP 3: Build + push agent ===
 echo ""
 echo "[3/4] Building agent image..."
 cd "$ROOT_DIR/agent"
-docker build -t $AGENT_REPO:v1 .
-docker tag $AGENT_REPO:v1 $ECR_BASE/$AGENT_REPO:v1
+docker build -t ${PROJECT_PREFIX}-agent:v1 .
+docker tag ${PROJECT_PREFIX}-agent:v1 $ECR_BASE/${PROJECT_PREFIX}-agent:v1
 echo "  Pushing..."
-docker push $ECR_BASE/$AGENT_REPO:v1
+docker push $ECR_BASE/${PROJECT_PREFIX}-agent:v1
 
 # === STEP 4: Build + push router ===
 echo ""
 echo "[4/4] Building router image..."
 cd "$ROOT_DIR/router"
-docker build -t $ROUTER_REPO:v1 .
-docker tag $ROUTER_REPO:v1 $ECR_BASE/$ROUTER_REPO:v1
+docker build -t ${PROJECT_PREFIX}-router:v1 .
+docker tag ${PROJECT_PREFIX}-router:v1 $ECR_BASE/${PROJECT_PREFIX}-router:v1
 echo "  Pushing..."
-docker push $ECR_BASE/$ROUTER_REPO:v1
+docker push $ECR_BASE/${PROJECT_PREFIX}-router:v1
 
 cd "$ROOT_DIR"
 
 # === DONE ===
 log "COMPLETED | 3 images pushed to $ECR_BASE"
 echo ""
-echo "✅ COMPLETED. Next: run ./scripts/03-deploy-classifier.sh --region $REGION"
+echo "✅ COMPLETED. Next: run ./scripts/03-deploy-classifier.sh"

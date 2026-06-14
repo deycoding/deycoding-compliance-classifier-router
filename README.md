@@ -218,6 +218,36 @@ export PATH=$PATH:$(python3 -m site --user-base)/bin
 huggingface-cli login
 ```
 
+## Configuration
+
+Edit `config.env` before deploying:
+
+```bash
+# === PROJECT ===
+PROJECT_PREFIX=compliance-router      # Names all AWS resources
+ENVIRONMENT=production                # production | staging | development
+REGION=us-east-1                      # Any region with GPU instances
+
+# === NETWORKING ===
+VPC_CIDR=10.50.0.0/16                 # VPC address range
+
+# === COMPUTE ===
+INSTANCE_TYPE_SERVER=g4dn.xlarge      # GPU for classifier (7ms latency)
+INSTANCE_TYPE_AGENT=t3.medium         # CPU for agent+router
+DESIRED_CAPACITY=1                    # Number of instances per stack
+MAX_CAPACITY=2                        # Auto-scaling ceiling
+
+# === PORTS ===
+CLASSIFIER_PORT=8000                  # Classifier service
+AGENT_PORT=8001                       # Agent service
+ROUTER_PORT=8002                      # Router service
+
+# === HEALTH CHECK ===
+HEALTH_CHECK_PATH=/health             # ALB health check endpoint
+```
+
+All deploy scripts read from this file. No `--region` flags needed.
+
 ## Deployment
 
 ### Quick Deploy (one command)
@@ -225,8 +255,9 @@ huggingface-cli login
 ```bash
 git clone https://github.com/deycoding/deycoding-compliance-classifier-router.git
 cd deycoding-compliance-classifier-router
+# Edit config.env with your preferences
 chmod +x scripts/*.sh cloudformation/generate-cert.sh server/download-model.sh
-./scripts/deploy-all.sh --region us-east-1
+./scripts/deploy-all.sh
 ```
 
 ### Step-by-Step Deploy (recommended)
@@ -236,28 +267,29 @@ Each script is independent, re-runnable, and logs progress to `status.log`.
 ```bash
 git clone https://github.com/deycoding/deycoding-compliance-classifier-router.git
 cd deycoding-compliance-classifier-router
+# Edit config.env with your preferences
 chmod +x scripts/*.sh cloudformation/generate-cert.sh server/download-model.sh
 ```
 
 **Step 1 — Download model + create ECR repos (~1 min)**
 ```bash
-./scripts/01-download-and-setup.sh --region us-east-1
+./scripts/01-download-and-setup.sh
 ```
 
 **Step 2 — Build and push Docker images (~5-10 min)**
 ```bash
-./scripts/02-build-and-push.sh --region us-east-1
+./scripts/02-build-and-push.sh
 ```
 
 **Step 3 — Deploy classifier on GPU (~5-8 min)**
 ```bash
-./scripts/03-deploy-classifier.sh --region us-east-1
+./scripts/03-deploy-classifier.sh
 ```
 Outputs `.deploy-state.json` with stack-1 values.
 
 **Step 4 — Deploy agent + router on CPU (~5-8 min)**
 ```bash
-./scripts/04-deploy-services.sh --region us-east-1
+./scripts/04-deploy-services.sh
 ```
 Reads `.deploy-state.json` — only runs if stack-1 is complete.
 
@@ -266,7 +298,7 @@ Each script prints the next command to run on completion.
 ### Teardown (delete everything)
 
 ```bash
-./scripts/teardown.sh --region us-east-1
+./scripts/teardown.sh
 ```
 
 ### Verify Deployment
@@ -519,10 +551,10 @@ Cost optimization options:
 ## Cleanup
 
 ```bash
-./scripts/teardown.sh --region us-east-1
+./scripts/teardown.sh
 ```
 
-Deletes both stacks, ECR repos, and local state files. Asks for confirmation before proceeding.
+Deletes both stacks, ECR repos, and local state files. Reads region from `config.env`. Asks for confirmation before proceeding.
 ```
 
 ## HuggingFace Model
