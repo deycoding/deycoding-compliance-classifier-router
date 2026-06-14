@@ -132,14 +132,23 @@ compliance-classifier-router/
 |   +-- config.py                   Env vars: AGENT_URL, LLM endpoints
 |   +-- requirements.txt            fastapi, uvicorn, httpx
 |
-+-- cloudformation-cert/            Infrastructure as Code
++-- cloudformation/                 Infrastructure as Code
 |   +-- generate-cert.sh            Generate self-signed cert + import to ACM
 |   +-- stack-1-server.yaml         VPC + networking + ALB + ECS cluster (classifier)
 |   +-- stack-2-agent.yaml          Agent + Router ECS services (shared ALB, path routing)
 |
++-- scripts/                        Deployment Scripts (modular)
+|   +-- 01-download-and-setup.sh    Download model + create ECR repos
+|   +-- 02-build-and-push.sh        Build Docker images + push to ECR
+|   +-- 03-deploy-classifier.sh     TLS cert + deploy stack-1 (GPU classifier)
+|   +-- 04-deploy-services.sh       Deploy stack-2 (agent + router)
+|   +-- deploy-all.sh               Runs 01-04 sequentially
+|   +-- teardown.sh                 Delete all resources
+|
++-- .deploy-state.json              Stack-1 outputs (auto-generated, git-ignored)
++-- status.log                      Deployment progress log (auto-generated)
 +-- .gitignore                      Prevents model weights, certs, cache from commit
 +-- LICENSE                         CC-BY-NC-4.0
-+-- deploy.sh                       One-command deployment (9 steps, any region)
 +-- README.md                       This file
 ```
 
@@ -192,170 +201,99 @@ The model handles Hinglish (Hindi-English code-mixed) queries natively - 15% of 
 
 Before deployment, ensure you have:
 
-- AWS CLI v2 configured with credentials that have access to: ECS, ECR, EC2, VPC, ELB, ACM, IAM, CloudWatch, CloudFormation
+- AWS CLI v2 configured with credentials (ECS, ECR, EC2, VPC, ELB, ACM, IAM, CloudWatch, CloudFormation access)
 - Docker installed and running (for building container images)
 - OpenSSL (for self-signed certificate generation)
 - Git (for cloning the repository)
-- HuggingFace CLI (`pip install huggingface_hub`) for model download
+- HuggingFace CLI (`pip install huggingface_hub`) + login (`huggingface-cli login`)
 - ~10 GB free disk space (for Docker image builds)
 
-## Quick Deploy (Automated)
-
-The fastest way to deploy the entire system. One command handles everything - builds all three images, generates certificates, deploys networking, and starts all services.
-
+**On a fresh Amazon Linux EC2 instance:**
 ```bash
-git clone https://github.com/YOUR_USERNAME/compliance-classifier-router.git
-cd compliance-classifier-router
-chmod +x deploy.sh
-./deploy.sh --region ap-south-1
+sudo yum install -y git python3-pip docker
+pip3 install huggingface_hub
+sudo systemctl start docker
+sudo usermod -aG docker $USER
+export PATH=$PATH:$(python3 -m site --user-base)/bin
+huggingface-cli login
 ```
 
-This runs 9 steps automatically:
-1. Download model weights from HuggingFace
-2. Create ECR repositories (3 repos)
-3. Login to ECR
-4. Build + push classifier image (GPU)
-5. Build + push agent image (CPU)
-6. Build + push router image (CPU)
-7. Generate self-signed TLS certificate + import to ACM
-8. Deploy stack-1 (VPC + networking + classifier ECS)
-9. Deploy stack-2 (agent + router ECS services)
+## Deployment
 
-Total deployment time: ~15-20 minutes. At completion, prints all endpoints.
-
-## Manual Deployment (Step-by-Step)
-
-For environments where automated deployment is not possible or when you need more control over each step.
-
-### Step 1: Clone the repository
+### Quick Deploy (one command)
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/compliance-classifier-router.git
-cd compliance-classifier-router
+git clone https://github.com/deycoding/deycoding-compliance-classifier-router.git
+cd deycoding-compliance-classifier-router
+chmod +x scripts/*.sh cloudformation/generate-cert.sh server/download-model.sh
+./scripts/deploy-all.sh --region us-east-1
 ```
 
-### Step 2: Download model weights
+### Step-by-Step Deploy (recommended)
+
+Each script is independent, re-runnable, and logs progress to `status.log`.
 
 ```bash
-chmod +x server/download-model.sh
-./server/download-model.sh
+git clone https://github.com/deycoding/deycoding-compliance-classifier-router.git
+cd deycoding-compliance-classifier-router
+chmod +x scripts/*.sh cloudformation/generate-cert.sh server/download-model.sh
 ```
 
-This downloads the model (~441 MB) and tokenizer (~2 MB) from HuggingFace into the `server/` directory.
-
-### Step 3: Generate TLS certificate
-
+**Step 1 — Download model + create ECR repos (~1 min)**
 ```bash
-chmod +x cloudformation-cert/generate-cert.sh
-./cloudformation-cert/generate-cert.sh ap-south-1
+./scripts/01-download-and-setup.sh --region us-east-1
 ```
 
-Save the ARN printed in the output - needed for CloudFormation deployment.
-
-### Step 4: Build and push all Docker images
-
+**Step 2 — Build and push Docker images (~5-10 min)**
 ```bash
-ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-REGION=ap-south-1
-
-# Login to ECR
-aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com
-
-# Create repositories
-aws ecr create-repository --repository-name compliance-classifier-server --region $REGION
-aws ecr create-repository --repository-name compliance-agent --region $REGION
-aws ecr create-repository --repository-name compliance-router --region $REGION
-
-# Build and push classifier (GPU)
-cd server
-docker build -t compliance-classifier-server:v1 .
-docker tag compliance-classifier-server:v1 $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-classifier-server:v1
-docker push $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-classifier-server:v1
-cd ..
-
-# Build and push agent (CPU)
-cd agent
-docker build -t compliance-agent:v1 .
-docker tag compliance-agent:v1 $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-agent:v1
-docker push $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-agent:v1
-cd ..
-
-# Build and push router (CPU)
-cd router
-docker build -t compliance-router:v1 .
-docker tag compliance-router:v1 $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-router:v1
-docker push $ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-router:v1
-cd ..
+./scripts/02-build-and-push.sh --region us-east-1
 ```
 
-### Step 5: Deploy stack-1 (classifier infrastructure)
+**Step 3 — Deploy classifier on GPU (~5-8 min)**
+```bash
+./scripts/03-deploy-classifier.sh --region us-east-1
+```
+Outputs `.deploy-state.json` with stack-1 values.
+
+**Step 4 — Deploy agent + router on CPU (~5-8 min)**
+```bash
+./scripts/04-deploy-services.sh --region us-east-1
+```
+Reads `.deploy-state.json` — only runs if stack-1 is complete.
+
+Each script prints the next command to run on completion.
+
+### Teardown (delete everything)
 
 ```bash
-aws cloudformation create-stack \
-  --stack-name compliance-router-server \
-  --template-body file://cloudformation-cert/stack-1-server.yaml \
-  --parameters \
-    ParameterKey=ImageURI,ParameterValue=$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-classifier-server:v1 \
-    ParameterKey=CertificateArn,ParameterValue=<YOUR_CERT_ARN> \
-  --capabilities CAPABILITY_NAMED_IAM \
-  --region $REGION
+./scripts/teardown.sh --region us-east-1
 ```
 
-Wait 5-8 minutes. Get the classifier ALB DNS from stack outputs:
+### Verify Deployment
 
 ```bash
-CLASSIFIER_DNS=$(aws cloudformation describe-stacks \
-  --stack-name compliance-router-server --region $REGION \
-  --query 'Stacks[0].Outputs[?OutputKey==`ClassifierALBDNS`].OutputValue' --output text)
-```
+# Check classifier
+curl -k https://<classifier-alb-dns>/health
 
-### Step 6: Deploy stack-2 (agent + router)
-
-```bash
-# Get VPC outputs from stack-1
-VPC_ID=$(aws cloudformation describe-stacks --stack-name compliance-router-server --region $REGION --query 'Stacks[0].Outputs[?OutputKey==`VPCId`].OutputValue' --output text)
-PUB_A=$(aws cloudformation describe-stacks --stack-name compliance-router-server --region $REGION --query 'Stacks[0].Outputs[?OutputKey==`PublicSubnetA`].OutputValue' --output text)
-PUB_B=$(aws cloudformation describe-stacks --stack-name compliance-router-server --region $REGION --query 'Stacks[0].Outputs[?OutputKey==`PublicSubnetB`].OutputValue' --output text)
-PRIV_A=$(aws cloudformation describe-stacks --stack-name compliance-router-server --region $REGION --query 'Stacks[0].Outputs[?OutputKey==`PrivateSubnetA`].OutputValue' --output text)
-PRIV_B=$(aws cloudformation describe-stacks --stack-name compliance-router-server --region $REGION --query 'Stacks[0].Outputs[?OutputKey==`PrivateSubnetB`].OutputValue' --output text)
-TASK_ROLE=$(aws cloudformation describe-stacks --stack-name compliance-router-server --region $REGION --query 'Stacks[0].Outputs[?OutputKey==`TaskExecutionRoleArn`].OutputValue' --output text)
-
-aws cloudformation create-stack \
-  --stack-name compliance-router-agent \
-  --template-body file://cloudformation-cert/stack-2-agent.yaml \
-  --parameters \
-    ParameterKey=VpcId,ParameterValue=$VPC_ID \
-    ParameterKey=PublicSubnetA,ParameterValue=$PUB_A \
-    ParameterKey=PublicSubnetB,ParameterValue=$PUB_B \
-    ParameterKey=PrivateSubnetA,ParameterValue=$PRIV_A \
-    ParameterKey=PrivateSubnetB,ParameterValue=$PRIV_B \
-    ParameterKey=CertificateArn,ParameterValue=<YOUR_CERT_ARN> \
-    ParameterKey=TaskExecutionRoleArn,ParameterValue=$TASK_ROLE \
-    ParameterKey=ClassifierURL,ParameterValue=https://$CLASSIFIER_DNS \
-    ParameterKey=AgentImageURI,ParameterValue=$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-agent:v1 \
-    ParameterKey=RouterImageURI,ParameterValue=$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/compliance-router:v1 \
-  --capabilities CAPABILITY_NAMED_IAM \
-  --region $REGION
-```
-
-### Step 7: Verify deployment
-
-```bash
-SERVICE_DNS=$(aws cloudformation describe-stacks --stack-name compliance-router-agent --region $REGION --query 'Stacks[0].Outputs[?OutputKey==`ServiceALBDNS`].OutputValue' --output text)
-
-# Test router
-curl -k https://$SERVICE_DNS/health
-
-# Test classification via agent
-curl -k -X POST https://$SERVICE_DNS/classify \
+# Classify a query directly
+curl -k -X POST https://<classifier-alb-dns>/route \
   -H "Content-Type: application/json" \
-  -d '{"prompt": "Check balance for Amit Patel account 4532-8876-1234"}'
+  -d '{"query": "Check balance for PAN ABCDE1234F"}'
 
-# Test full chat flow (requires LLM endpoints configured)
-curl -k -X POST https://$SERVICE_DNS/chat \
+# Full chat flow (via router)
+curl -k -X POST https://<service-alb-dns>/chat \
   -H "Content-Type: application/json" \
   -d '{"prompt": "What is the current repo rate"}'
 ```
+
+### Deployment State Files
+
+| File | Purpose |
+|------|---------|
+| `status.log` | Human-readable execution log (append-only) |
+| `.deploy-state.json` | Stack-1 outputs consumed by step 4 (auto-generated) |
+
+Both are git-ignored and auto-created during deployment.
 
 ## API Reference
 
@@ -580,16 +518,11 @@ Cost optimization options:
 
 ## Cleanup
 
-Delete resources in reverse order to avoid dependency errors:
-
 ```bash
-aws cloudformation delete-stack --stack-name compliance-router-agent --region $REGION
-# Wait for deletion to complete
-aws cloudformation delete-stack --stack-name compliance-router-server --region $REGION
-# Optionally delete ECR repositories
-aws ecr delete-repository --repository-name compliance-classifier-server --force --region $REGION
-aws ecr delete-repository --repository-name compliance-agent --force --region $REGION
-aws ecr delete-repository --repository-name compliance-router --force --region $REGION
+./scripts/teardown.sh --region us-east-1
+```
+
+Deletes both stacks, ECR repos, and local state files. Asks for confirmation before proceeding.
 ```
 
 ## HuggingFace Model
