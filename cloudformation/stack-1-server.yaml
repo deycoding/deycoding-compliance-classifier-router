@@ -26,32 +26,10 @@ Parameters:
     Description: Private subnet B CIDR (ECS instances)
 
   # === COMPUTE ===
-  InstanceType:
-    Type: String
-    Default: g4dn.xlarge
-    Description: EC2 instance type for ECS cluster (GPU for <10ms, CPU for <100ms)
-    AllowedValues:
-      - g4dn.xlarge
-      - g4dn.2xlarge
-      - g4dn.4xlarge
-      - g4dn.8xlarge
-      - g4dn.12xlarge
-      - g5.xlarge
-      - g5.2xlarge
-      - g5.4xlarge
-      - g5.8xlarge
-      - g5.12xlarge
-      - g6.xlarge
-      - g6.2xlarge
-      - g6.4xlarge
-      - g6.8xlarge
-      - g6.12xlarge
-      - g6e.xlarge
-      - g6e.2xlarge
-      - g6e.4xlarge
-      - c5.xlarge
-      - c5.2xlarge
-      - c5.4xlarge
+  InstanceTypes:
+    Type: CommaDelimitedList
+    Default: "g4dn.xlarge,g5.xlarge,g6.xlarge,g6.4xlarge,c5.2xlarge"
+    Description: Instance types in priority order (first available wins)
   DesiredCapacity:
     Type: Number
     Default: 1
@@ -395,7 +373,6 @@ Resources:
       LaunchTemplateName: !Sub compliance-router-lt-${EnvironmentName}
       LaunchTemplateData:
         ImageId: !Sub '{{resolve:ssm:/aws/service/ecs/optimized-ami/amazon-linux-2/gpu/recommended/image_id}}'
-        InstanceType: !Ref InstanceType
         IamInstanceProfile:
           Name: !Ref ECSInstanceProfile
         SecurityGroupIds:
@@ -429,11 +406,11 @@ Resources:
             LaunchTemplateId: !Ref LaunchTemplate
             Version: !GetAtt LaunchTemplate.LatestVersionNumber
           Overrides:
-            - InstanceType: g4dn.xlarge
-            - InstanceType: g5.xlarge
-            - InstanceType: g6.xlarge
-            - InstanceType: g6.4xlarge
-            - InstanceType: c5.2xlarge
+            - InstanceType: !Select [0, !Ref InstanceTypes]
+            - InstanceType: !Select [1, !Ref InstanceTypes]
+            - InstanceType: !Select [2, !Ref InstanceTypes]
+            - InstanceType: !Select [3, !Ref InstanceTypes]
+            - InstanceType: !Select [4, !Ref InstanceTypes]
       MinSize: !Ref DesiredCapacity
       MaxSize: !Ref MaxCapacity
       DesiredCapacity: !Ref DesiredCapacity

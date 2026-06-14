@@ -41,17 +41,10 @@ Parameters:
     Description: Router ECR image URI
 
   # === COMPUTE ===
-  InstanceType:
-    Type: String
-    Default: t3.medium
-    AllowedValues:
-      - t3.micro
-      - t3.small
-      - t3.medium
-      - t3.large
-      - c5.large
-      - c5.xlarge
-    Description: Instance type for agent + router (CPU only)
+  InstanceTypes:
+    Type: CommaDelimitedList
+    Default: "t3.medium,t3.large,c5.large"
+    Description: Instance types in priority order (first available wins)
   DesiredCapacity:
     Type: Number
     Default: 1
@@ -273,7 +266,6 @@ Resources:
       LaunchTemplateName: !Sub service-lt-${EnvironmentName}
       LaunchTemplateData:
         ImageId: !Sub '{{resolve:ssm:/aws/service/ecs/optimized-ami/amazon-linux-2/recommended/image_id}}'
-        InstanceType: !Ref InstanceType
         IamInstanceProfile:
           Name: !Ref ServiceInstanceProfile
         SecurityGroupIds:
@@ -290,15 +282,25 @@ Resources:
             echo ECS_CLUSTER=${ServiceCluster} >> /etc/ecs/ecs.config
 
   # ============================================================
-  # AUTO SCALING GROUP
+  # AUTO SCALING GROUP (Mixed Instances - fallback on capacity)
   # ============================================================
   ServiceASG:
     Type: AWS::AutoScaling::AutoScalingGroup
     Properties:
       AutoScalingGroupName: !Sub service-asg-${EnvironmentName}
-      LaunchTemplate:
-        LaunchTemplateId: !Ref ServiceLaunchTemplate
-        Version: !GetAtt ServiceLaunchTemplate.LatestVersionNumber
+      MixedInstancesPolicy:
+        InstancesDistribution:
+          OnDemandBaseCapacity: 1
+          OnDemandPercentageAboveBaseCapacity: 100
+          SpotAllocationStrategy: capacity-optimized
+        LaunchTemplate:
+          LaunchTemplateSpecification:
+            LaunchTemplateId: !Ref ServiceLaunchTemplate
+            Version: !GetAtt ServiceLaunchTemplate.LatestVersionNumber
+          Overrides:
+            - InstanceType: !Select [0, !Ref InstanceTypes]
+            - InstanceType: !Select [1, !Ref InstanceTypes]
+            - InstanceType: !Select [2, !Ref InstanceTypes]
       MinSize: !Ref DesiredCapacity
       MaxSize: !Ref MaxCapacity
       DesiredCapacity: !Ref DesiredCapacity

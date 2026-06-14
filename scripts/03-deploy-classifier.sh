@@ -48,7 +48,7 @@ aws cloudformation deploy \
   --parameter-overrides \
     ImageURI=$SERVER_IMAGE \
     CertificateArn=$CERT_ARN \
-    InstanceType=$INSTANCE_TYPE_SERVER \
+    InstanceTypes=$INSTANCE_TYPE_SERVER \
     VpcCidr=$VPC_CIDR \
     DesiredCapacity=$DESIRED_CAPACITY \
     MaxCapacity=$MAX_CAPACITY \

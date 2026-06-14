@@ -71,7 +71,7 @@ aws cloudformation deploy \
     PrivateSubnetB=$PRIV_B \
     VpcCidr=$VPC_CIDR_STATE \
     TaskExecutionRoleArn=$TASK_EXEC_ROLE \
-    InstanceType=$INSTANCE_TYPE_AGENT \
+    InstanceTypes=$INSTANCE_TYPE_AGENT \
     AgentPort=$AGENT_PORT \
     RouterPort=$ROUTER_PORT \
     HealthCheckPath=$HEALTH_CHECK_PATH \
